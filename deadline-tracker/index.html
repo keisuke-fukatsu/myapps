@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Deadline Tracker</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f5f7,#0f161c);--surface:light-dark(#fff,#17212a);--fg:light-dark(#16212b,#e6edf3);--muted:light-dark(#5d6b78,#93a1ae);--line:light-dark(#dde3e9,#26333e);--accent:light-dark(#1f6f78,#55b4bd);--accent-fg:light-dark(#fff,#07161a);--late:light-dark(#b3261e,#ff8a80);--late-bg:light-dark(#fbe9e7,#3a1f1d);--soon:light-dark(#8a5a00,#f2c35b);--ok:light-dark(#3b6b4a,#8fcaa0)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;padding:28px 16px 48px;background:var(--bg);color:var(--fg);font:15px/1.5 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif}
+main,#lists{display:flex;flex-direction:column;gap:22px}
+main{max-width:720px;margin:0 auto}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+h1{margin:0;font-size:26px;line-height:1.2}
+.sub,.note{margin:2px 0 0;color:var(--muted);font-size:13px}
+button,input{font:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+input{min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font-size:16px}
+.btn,.plain{min-height:42px;border-radius:6px;padding:0 16px;font-weight:600}
+.btn{border:0;background:var(--accent);color:var(--accent-fg)}
+.btn:disabled{opacity:.5;cursor:default}
+.plain{border:1px solid var(--line);background:var(--surface);color:var(--fg)}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.stat,.box,li{background:var(--surface);border:1px solid var(--line);border-radius:8px}
+.stat{padding:10px 12px}
+.stat b{display:block;font-size:24px;line-height:1.2}
+.stat span{font-size:12px;color:var(--muted)}
+.stat.late b{color:var(--late)}.stat.soon b{color:var(--soon)}
+.box{display:flex;flex-wrap:wrap;gap:8px;padding:10px}
+#f-title{flex:1 1 220px}#f-due{flex:0 1 170px}#f-group{flex:0 1 140px}
+#keyForm{padding:16px}#keyForm p{flex-basis:100%;margin:0}#token{flex:1 1 240px}
+#msg{margin:0;color:var(--soon)}
+h2{display:flex;gap:8px;margin:0 0 8px;font-size:14px;color:var(--muted)}
+ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+li{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:10px 12px}
+li.late{border-color:var(--late)}li.soon{border-color:var(--soon)}
+li.done .t{color:var(--muted);text-decoration:line-through}
+.chk{width:26px;height:26px;padding:0;border:2px solid var(--muted);border-radius:50%;background:none;color:var(--accent-fg);font-size:13px;line-height:1}
+.done .chk{background:var(--ok);border-color:var(--ok)}
+.t{overflow-wrap:anywhere}
+.g{display:inline-block;margin-left:8px;padding:0 6px;border-radius:4px;background:var(--bg);color:var(--muted);font-size:12px}
+a.g{color:var(--accent)}
+.due{text-align:right;font-size:13px;white-space:nowrap}
+.due small{display:block;font-size:12px}
+.late small{color:var(--late);font-weight:600}.soon small{color:var(--soon);font-weight:600}
+.x{border:0;border-radius:4px;padding:6px;background:none;color:var(--muted);font-size:12px}
+.x.sure{background:var(--late-bg);color:var(--late);font-weight:600}
+@media(max-width:520px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}li{grid-template-columns:auto minmax(0,1fr) auto}.x{grid-column:3;justify-self:end}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>Deadline Tracker</h1><p class="sub">今日は <span id="today"></span>、期限が近い順に並びます</p></div>
+    <button class="plain" id="keyDel" hidden>鍵を消す</button>
+  </header>
+  <form class="box" id="keyForm" hidden>
+    <p>締切は非公開の場所に保存されています。GitHubのトークンを入れると表示されます。</p>
+    <input id="token" type="password" autocomplete="off" placeholder="github_pat_" aria-label="トークン">
+    <button class="btn" id="keySave">保存</button>
+  </form>
+  <p id="msg" role="status">読み込み中</p>
+  <div class="stats" id="stats" hidden></div>
+  <form class="box" id="add" autocomplete="off" hidden>
+    <input id="f-title" placeholder="やること" aria-label="やること" maxlength="200">
+    <input id="f-due" type="date" aria-label="期限">
+    <input id="f-group" list="groups" placeholder="分類" aria-label="分類" maxlength="30">
+    <datalist id="groups"></datalist>
+    <button class="btn" id="f-btn">追加</button>
+  </form>
+  <div id="lists"></div>
+  <p class="note" id="note" hidden>Trelloリンク付きの項目は、取り込んだ時点の写しです。ここで完了にしてもTrello側は変わりません。</p>
+</main>
+<script>
+{
+// https://ユーザー名.github.io/myapps/deadline-tracker/ を開くと、
+// 非公開リポジトリ myapps-data の deadline-tracker.json を読み書きする
+const [owner]=location.hostname.split('.'),[repo,app]=location.pathname.split('/').filter(Boolean);
+const API=`https://api.github.com/repos/${owner}/${repo}-data/contents/${app}.json`;
+const KEY='github-token:'+owner+'/'+repo;  // アプリ一覧と同じ鍵を使う
+
+const $=i=>document.getElementById(i);
+const el=(tag,cls,...c)=>{const e=document.createElement(tag);e.className=cls||'';e.append(...c);return e};
+let token='',items=[],loaded=false,sure=null,busy=false;
+try{token=localStorage.getItem(KEY)||''}catch{}
+
+async function call(t,opt={}){
+  const res=await fetch(API,{cache:'no-store',...opt,headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+t}});
+  if(!res.ok)throw Object.assign(new Error('GitHub '+res.status),{status:res.status});
+  return res.json();
+}
+async function read(t){
+  const f=await call(t);
+  return {sha:f.sha,list:JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(f.content),c=>c.charCodeAt(0))))};
+}
+// 最新のファイルを読み、変更を加えて書き戻す。別の端末と重なったら1回だけやり直す
+async function change(fn,message,retry=true){
+  const {sha,list}=await read(token),next=fn(list);
+  const bytes=new TextEncoder().encode(JSON.stringify(next,null,2)+'\n');
+  try{
+    await call(token,{method:'PUT',body:JSON.stringify({message,sha,content:btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(''))})});
+  }catch(e){
+    if(e.status===409&&retry)return change(fn,message,false);
+    throw e;
+  }
+  items=next;
+}
+function why(e){
+  if(e.status===401)return '鍵が無効か、期限切れです';
+  if(e.status===403)return '鍵に書き込みの権限がありません';
+  if(e.status===404)return `鍵で ${repo}-data を選んでいないか、${app}.json がまだ置かれていません`;
+  return '通信に失敗しました。もう一度試してください';
+}
+function say(t){$('msg').textContent=t;$('msg').hidden=!t}
+async function save(fn,message){
+  if(busy)return false;
+  busy=true;say('保存中');
+  try{await change(fn,message);say('');return true}
+  catch(e){say('保存できませんでした。'+why(e));return false}
+  finally{busy=false;draw()}
+}
+
+const pad=n=>String(n).padStart(2,'0');
+const today=()=>{const d=new Date();return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`};
+const utc=s=>{const [y,m,d]=s.split('-');return Date.UTC(y,m-1,d)};
+const left=s=>Math.round((utc(s)-utc(today()))/864e5);
+const fmt=s=>{const d=new Date(utc(s));return `${d.getUTCMonth()+1}/${d.getUTCDate()}(${'日月火水木金土'[d.getUTCDay()]})`};
+const rel=n=>n<0?-n+'日超過':n===0?'今日':n===1?'明日':'あと'+n+'日';
+
+function row(i){
+  const n=left(i.due),li=el('li',i.done?'done':n<0?'late':n<=7?'soon':'');
+  const chk=el('button','chk',i.done?'✓':'');
+  chk.ariaLabel=i.title+(i.done?'を未完了に戻す':'を完了にする');
+  chk.onclick=()=>save(l=>l.map(x=>x.id===i.id?{...x,done:!i.done}:x),(i.done?'未完了: ':'完了: ')+i.title);
+  const t=el('div','t',i.title);
+  if(i.group)t.append(el('span','g',i.group));
+  if(/^https:\/\/trello\.com\//.test(i.url||'')){const a=el('a','g','Trello');a.href=i.url;a.target='_blank';a.rel='noopener';t.append(a)}
+  const due=el('div','due',fmt(i.due)+(i.time?' '+i.time:''));
+  if(!i.done)due.append(el('small','',rel(n)));
+  const x=el('button',sure===i.id?'x sure':'x',sure===i.id?'本当に削除':'削除');
+  x.onclick=()=>{
+    if(sure!==i.id){sure=i.id;return draw()}
+    sure=null;save(l=>l.filter(y=>y.id!==i.id),'削除: '+i.title);
+  };
+  li.append(chk,t,due,x);
+  return li;
+}
+function draw(){
+  $('today').textContent=fmt(today());
+  $('keyForm').hidden=!!token;
+  $('keyDel').hidden=!token;
+  for(const k of['stats','add','note'])$(k).hidden=!loaded;
+  if(!loaded)return $('lists').replaceChildren();
+  const at=i=>i.due+(i.time||'99'),by=(a,b)=>at(a)<at(b)?-1:at(a)>at(b)?1:0;
+  const open=items.filter(i=>!i.done).sort(by),done=items.filter(i=>i.done).sort((a,b)=>by(b,a));
+  const groups=[['late','期限切れ',open.filter(i=>left(i.due)<0)],['soon','7日以内',open.filter(i=>left(i.due)>=0&&left(i.due)<=7)],['','それ以降',open.filter(i=>left(i.due)>7)],['','完了',done]];
+  $('stats').replaceChildren(...groups.map(([c,t,l])=>el('div','stat '+c,el('b','',String(l.length)),el('span','',t))));
+  $('groups').replaceChildren(...[...new Set(items.map(i=>i.group).filter(Boolean))].map(g=>{const o=el('option');o.value=g;return o}));
+  $('lists').replaceChildren(...groups.filter(g=>g[2].length).map(([,t,l])=>el('section','',el('h2','',t,el('span','',l.length+'件')),el('ul','',...l.map(row)))));
+}
+
+async function load(){
+  if(!token||busy)return;
+  try{const r=await read(token);if(!busy){items=r.list;loaded=true;say('');draw()}}
+  catch(e){say('読み込めませんでした。'+why(e))}
+}
+$('keyForm').onsubmit=async e=>{
+  e.preventDefault();
+  const t=$('token').value.trim();
+  if(!t)return say('トークンを入れてください');
+  $('keySave').disabled=true;
+  try{
+    items=(await read(t)).list;token=t;loaded=true;
+    try{localStorage.setItem(KEY,t)}catch{}
+    $('token').value='';say('');draw();
+  }catch(e){say(why(e))}
+  $('keySave').disabled=false;
+};
+$('keyDel').onclick=()=>{try{localStorage.removeItem(KEY)}catch{}token='';items=[];loaded=false;say('');draw()};
+$('add').onsubmit=async e=>{
+  e.preventDefault();
+  const title=$('f-title').value.trim(),due=$('f-due').value,group=$('f-group').value.trim();
+  if(!title||!due)return say('やることと期限を入れてください');
+  $('f-btn').disabled=true;
+  const id='m'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+  if(await save(l=>[...l,{id,title,due,group,done:false,source:'manual',created:Date.now()}],'追加: '+title))$('f-title').value='';
+  $('f-btn').disabled=false;
+};
+// 別の端末での変更を、この画面に戻ったときに読み直す
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
+
+$('f-due').value=today();
+draw();
+if(token)load();else say('');
+}
+</script>
+</body>
+</html>
