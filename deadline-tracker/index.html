@@ -22,6 +22,7 @@ input{min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:6p
 .btn{border:0;background:var(--accent);color:var(--accent-fg)}
 .btn:disabled{opacity:.5;cursor:default}
 .plain{border:1px solid var(--line);background:var(--surface);color:var(--fg)}
+.acts{display:flex;flex-wrap:wrap;gap:8px}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
 .stat,.box,li{background:var(--surface);border:1px solid var(--line);border-radius:8px}
 .stat{padding:10px 12px}
@@ -30,7 +31,9 @@ input{min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:6p
 .stat.late b{color:var(--late)}.stat.soon b{color:var(--soon)}
 .box{display:flex;flex-wrap:wrap;gap:8px;padding:10px}
 #f-title{flex:1 1 220px}#f-due{flex:0 1 170px}#f-group{flex:0 1 140px}
-#keyForm{padding:16px}#keyForm p{flex-basis:100%;margin:0}#token{flex:1 1 240px}
+#keyForm,#trelloForm{padding:16px}#keyForm p,#trelloForm p{flex-basis:100%;margin:0}#token{flex:1 1 240px}
+#t-key,#t-token{flex:1 1 100%}
+#trelloForm a{color:var(--accent)}
 #msg{margin:0;color:var(--soon)}
 h2{display:flex;gap:8px;margin:0 0 8px;font-size:14px;color:var(--muted)}
 ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
@@ -38,6 +41,7 @@ li{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:10px;alig
 li.late{border-color:var(--late)}li.soon{border-color:var(--soon)}
 li.done .t{color:var(--muted);text-decoration:line-through}
 .chk{width:26px;height:26px;padding:0;border:2px solid var(--muted);border-radius:50%;background:none;color:var(--accent-fg);font-size:13px;line-height:1}
+span.chk{display:grid;place-items:center;border-style:dashed}
 .done .chk{background:var(--ok);border-color:var(--ok)}
 .t{overflow-wrap:anywhere}
 .g{display:inline-block;margin-left:8px;padding:0 6px;border-radius:4px;background:var(--bg);color:var(--muted);font-size:12px}
@@ -54,12 +58,21 @@ a.g{color:var(--accent)}
 <main>
   <header>
     <div><h1>Deadline Tracker</h1><p class="sub">今日は <span id="today"></span>、期限が近い順に並びます</p></div>
-    <button class="plain" id="keyDel" hidden>鍵を消す</button>
+    <div class="acts"><button class="plain" id="trelloBtn" hidden>Trello連携</button><button class="plain" id="keyDel" hidden>鍵を消す</button></div>
   </header>
   <form class="box" id="keyForm" hidden>
     <p>締切は非公開の場所に保存されています。GitHubのトークンを入れると表示されます。</p>
     <input id="token" type="password" autocomplete="off" placeholder="github_pat_" aria-label="トークン">
     <button class="btn" id="keySave">保存</button>
+  </form>
+  <form class="box" id="trelloForm" hidden>
+    <p>Trelloの期限付きカードを、開くたびに読み込みます。読み取り専用です。キーとトークンはこのブラウザにだけ保存されます。</p>
+    <input id="t-key" autocomplete="off" spellcheck="false" placeholder="APIキー" aria-label="TrelloのAPIキー">
+    <p id="t-link" hidden><a target="_blank" rel="noopener">Trelloで許可して、トークンを受け取る</a></p>
+    <input id="t-token" type="password" autocomplete="off" placeholder="トークン" aria-label="Trelloのトークン">
+    <button class="btn" id="t-save">接続</button>
+    <button type="button" class="plain" id="t-cancel">閉じる</button>
+    <button type="button" class="plain" id="t-off">連携をやめる</button>
   </form>
   <p id="msg" role="status">読み込み中</p>
   <div class="stats" id="stats" hidden></div>
@@ -71,7 +84,7 @@ a.g{color:var(--accent)}
     <button class="btn" id="f-btn">追加</button>
   </form>
   <div id="lists"></div>
-  <p class="note" id="note" hidden>Trelloリンク付きの項目は、取り込んだ時点の写しです。ここで完了にしてもTrello側は変わりません。</p>
+  <p class="note" id="note" hidden></p>
 </main>
 <script>
 {
@@ -85,6 +98,27 @@ const $=i=>document.getElementById(i);
 const el=(tag,cls,...c)=>{const e=document.createElement(tag);e.className=cls||'';e.append(...c);return e};
 let token='',items=[],loaded=false,sure=null,busy=false;
 try{token=localStorage.getItem(KEY)||''}catch{}
+
+// Trelloは読むだけ。接続中は、ファイルに残っている古い写しの代わりに今のカードを出す
+const TKEY='trello:'+owner+'/'+repo;
+let trello=null,cards=null,cardsAt=0;
+try{trello=JSON.parse(localStorage.getItem(TKEY))}catch{}
+async function ask(auth,path,params){
+  const res=await fetch('https://api.trello.com/1/'+path+'?'+new URLSearchParams({...params,...auth}),{cache:'no-store'});
+  if(!res.ok)throw Object.assign(new Error('Trello '+res.status),{status:res.status});
+  return res.json();
+}
+async function readCards(auth){
+  const boards=await ask(auth,'members/me/boards',{filter:'open',fields:'name'});
+  const lists=await Promise.all(boards.map(async b=>(await ask(auth,`boards/${b.id}/cards/visible`,{fields:'name,due,dueComplete,shortUrl,isTemplate'}))
+    .filter(c=>c.due&&!c.isTemplate).map(c=>{
+      const d=new Date(c.due);
+      return {id:'trello-'+c.id,title:c.name,due:ymd(d),time:pad(d.getHours())+':'+pad(d.getMinutes()),group:b.name,done:!!c.dueComplete,url:c.shortUrl,live:true};
+    })));
+  return lists.flat();
+}
+const whyTrello=e=>e.status===400||e.status===401?'Trelloのキーかトークンが無効か、期限切れです':e.status===429?'Trelloへの問い合わせが多すぎます。少し待ってください':'Trelloと通信できませんでした';
+const shown=()=>cards?[...items.filter(i=>i.source!=='trello'),...cards]:items;
 
 async function call(t,opt={}){
   const res=await fetch(API,{cache:'no-store',...opt,headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+t}});
@@ -123,7 +157,8 @@ async function save(fn,message){
 }
 
 const pad=n=>String(n).padStart(2,'0');
-const today=()=>{const d=new Date();return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`};
+const ymd=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const today=()=>ymd(new Date());
 const utc=s=>{const [y,m,d]=s.split('-');return Date.UTC(y,m-1,d)};
 const left=s=>Math.round((utc(s)-utc(today()))/864e5);
 const fmt=s=>{const d=new Date(utc(s));return `${d.getUTCMonth()+1}/${d.getUTCDate()}(${'日月火水木金土'[d.getUTCDay()]})`};
@@ -131,9 +166,9 @@ const rel=n=>n<0?-n+'日超過':n===0?'今日':n===1?'明日':'あと'+n+'日';
 
 function row(i){
   const n=left(i.due),li=el('li',i.done?'done':n<0?'late':n<=7?'soon':'');
-  const chk=el('button','chk',i.done?'✓':'');
-  chk.ariaLabel=i.title+(i.done?'を未完了に戻す':'を完了にする');
-  chk.onclick=()=>save(l=>l.map(x=>x.id===i.id?{...x,done:!i.done}:x),(i.done?'未完了: ':'完了: ')+i.title);
+  const chk=el(i.live?'span':'button','chk',i.done?'✓':'');
+  if(!i.live)chk.ariaLabel=i.title+(i.done?'を未完了に戻す':'を完了にする');
+  if(!i.live)chk.onclick=()=>save(l=>l.map(x=>x.id===i.id?{...x,done:!i.done}:x),(i.done?'未完了: ':'完了: ')+i.title);
   const t=el('div','t',i.title);
   if(i.group)t.append(el('span','g',i.group));
   if(/^https:\/\/trello\.com\//.test(i.url||'')){const a=el('a','g','Trello');a.href=i.url;a.target='_blank';a.rel='noopener';t.append(a)}
@@ -144,26 +179,38 @@ function row(i){
     if(sure!==i.id){sure=i.id;return draw()}
     sure=null;save(l=>l.filter(y=>y.id!==i.id),'削除: '+i.title);
   };
-  li.append(chk,t,due,x);
+  li.append(chk,t,due);
+  if(!i.live)li.append(x);
   return li;
 }
 function draw(){
   $('today').textContent=fmt(today());
   $('keyForm').hidden=!!token;
   $('keyDel').hidden=!token;
+  $('trelloBtn').hidden=!loaded;
+  $('trelloBtn').textContent=trello?'Trello連携中':'Trello連携';
+  if(!loaded)$('trelloForm').hidden=true;
+  $('note').textContent=cards?'Trelloリンク付きの項目はTrelloの今の状態です。完了や期限の変更はTrelloで行います。':'Trelloリンク付きの項目は、取り込んだ時点の写しです。';
   for(const k of['stats','add','note'])$(k).hidden=!loaded;
   if(!loaded)return $('lists').replaceChildren();
   const at=i=>i.due+(i.time||'99'),by=(a,b)=>at(a)<at(b)?-1:at(a)>at(b)?1:0;
-  const open=items.filter(i=>!i.done).sort(by),done=items.filter(i=>i.done).sort((a,b)=>by(b,a));
+  const all=shown(),open=all.filter(i=>!i.done).sort(by),done=all.filter(i=>i.done).sort((a,b)=>by(b,a));
   const groups=[['late','期限切れ',open.filter(i=>left(i.due)<0)],['soon','7日以内',open.filter(i=>left(i.due)>=0&&left(i.due)<=7)],['','それ以降',open.filter(i=>left(i.due)>7)],['','完了',done]];
   $('stats').replaceChildren(...groups.map(([c,t,l])=>el('div','stat '+c,el('b','',String(l.length)),el('span','',t))));
-  $('groups').replaceChildren(...[...new Set(items.map(i=>i.group).filter(Boolean))].map(g=>{const o=el('option');o.value=g;return o}));
+  $('groups').replaceChildren(...[...new Set(all.map(i=>i.group).filter(Boolean))].map(g=>{const o=el('option');o.value=g;return o}));
   $('lists').replaceChildren(...groups.filter(g=>g[2].length).map(([,t,l])=>el('section','',el('h2','',t,el('span','',l.length+'件')),el('ul','',...l.map(row)))));
 }
 
+async function loadCards(force){
+  if(!trello||!loaded||!force&&Date.now()-cardsAt<30000)return;
+  cardsAt=Date.now();
+  const used=trello;
+  try{const c=await readCards(used);if(trello===used){cards=c;draw()}}
+  catch(e){say(whyTrello(e)+(cards?'。前回読み込んだ内容を表示しています':'。以前の写しを表示しています'))}
+}
 async function load(){
   if(!token||busy)return;
-  try{const r=await read(token);if(!busy){items=r.list;loaded=true;say('');draw()}}
+  try{const r=await read(token);if(!busy){items=r.list;loaded=true;say('');draw()}await loadCards()}
   catch(e){say('読み込めませんでした。'+why(e))}
 }
 $('keyForm').onsubmit=async e=>{
@@ -174,11 +221,35 @@ $('keyForm').onsubmit=async e=>{
   try{
     items=(await read(t)).list;token=t;loaded=true;
     try{localStorage.setItem(KEY,t)}catch{}
-    $('token').value='';say('');draw();
+    $('token').value='';say('');draw();loadCards(true);
   }catch(e){say(why(e))}
   $('keySave').disabled=false;
 };
-$('keyDel').onclick=()=>{try{localStorage.removeItem(KEY)}catch{}token='';items=[];loaded=false;say('');draw()};
+$('keyDel').onclick=()=>{try{localStorage.removeItem(KEY);localStorage.removeItem(TKEY)}catch{}token='';trello=cards=null;items=[];loaded=false;say('');draw()};
+const authLink=()=>{
+  const k=$('t-key').value.trim(),ok=/^[0-9a-z]{16,}$/i.test(k);
+  $('t-link').hidden=!ok;
+  if(ok)$('t-link').firstElementChild.href='https://trello.com/1/authorize?'+new URLSearchParams({expiration:'never',scope:'read',response_type:'token',name:'Deadline Tracker',key:k});
+};
+$('t-key').oninput=authLink;
+$('trelloBtn').onclick=()=>{
+  $('trelloForm').hidden=!$('trelloForm').hidden;
+  $('t-key').value=trello?.key||'';$('t-token').value='';$('t-off').hidden=!trello;authLink();
+};
+$('t-cancel').onclick=()=>{$('trelloForm').hidden=true};
+$('t-off').onclick=()=>{try{localStorage.removeItem(TKEY)}catch{}trello=cards=null;$('trelloForm').hidden=true;say('');draw()};
+$('trelloForm').onsubmit=async e=>{
+  e.preventDefault();
+  const auth={key:$('t-key').value.trim(),token:$('t-token').value.trim()};
+  if(!auth.key||!auth.token)return say('APIキーとトークンの両方を入れてください');
+  $('t-save').disabled=true;say('Trelloを読み込み中');
+  try{
+    cards=await readCards(auth);trello=auth;cardsAt=Date.now();
+    try{localStorage.setItem(TKEY,JSON.stringify(auth))}catch{}
+    $('t-token').value='';$('trelloForm').hidden=true;say('');draw();
+  }catch(e){say(whyTrello(e))}
+  $('t-save').disabled=false;
+};
 $('add').onsubmit=async e=>{
   e.preventDefault();
   const title=$('f-title').value.trim(),due=$('f-due').value,group=$('f-group').value.trim();
