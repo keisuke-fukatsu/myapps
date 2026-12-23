@@ -86,12 +86,13 @@ a.g{color:var(--accent)}
   <div id="lists"></div>
   <p class="note" id="note" hidden></p>
 </main>
+<script src="../config.js" onerror="document.getElementById('msg').textContent='config.js が myapps の直下にありません'"></script>
 <script>
 {
-// https://ユーザー名.github.io/myapps/deadline-tracker/ を開くと、
-// 非公開リポジトリ myapps-data の deadline-tracker.json を読み書きする
-const [owner]=location.hostname.split('.'),[repo,app]=location.pathname.split('/').filter(Boolean);
-const API=`https://api.github.com/repos/${owner}/${repo}-data/contents/${app}.json`;
+// 締切は DATA_REPO の DATA_FILE に置く。DATA_REPO は ../config.js で決める
+const DATA_FILE='deadline-tracker.json';
+const API=`https://api.github.com/repos/${DATA_REPO}/contents/${DATA_FILE}`;
+const [owner]=location.hostname.split('.'),[repo]=location.pathname.split('/').filter(Boolean);
 const KEY='github-token:'+owner+'/'+repo;  // アプリ一覧と同じ鍵を使う
 
 const $=i=>document.getElementById(i);
@@ -144,7 +145,7 @@ async function change(fn,message,retry=true){
 function why(e){
   if(e.status===401)return '鍵が無効か、期限切れです';
   if(e.status===403)return '鍵に書き込みの権限がありません';
-  if(e.status===404)return `鍵で ${repo}-data を選んでいないか、${app}.json がまだ置かれていません`;
+  if(e.status===404)return `鍵で ${DATA_REPO} を選んでいないか、${DATA_FILE} がまだ置かれていません`;
   return '通信に失敗しました。もう一度試してください';
 }
 function say(t){$('msg').textContent=t;$('msg').hidden=!t}
