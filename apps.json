@@ -8,5 +8,15 @@
     "color": "#1d63d8",
     "pin": false,
     "at": 1798048400000
+  },
+  {
+    "id": "now",
+    "name": "今やること",
+    "url": "https://keisuke-fukatsu.github.io/myapps/now/",
+    "memo": "期限が一番近い1件だけを出す",
+    "tag": "",
+    "color": "#c2410c",
+    "pin": false,
+    "at": 1798103662383
   }
 ]

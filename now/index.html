@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>今やること</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffd43b,#1d1a0e);--ink:light-dark(#1b1700,#ffd43b);--soft:light-dark(#5a4c00,#c9b978);--line:light-dark(#1b170055,#fff3c455)}
+:root.late{--bg:light-dark(#c92a1e,#3a0f0b);--ink:light-dark(#fff,#ff9c92);--soft:light-dark(#ffe3df,#e0a8a2);--line:light-dark(#ffffff80,#ff9c9266)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:400 16px/1.5 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif}
+button,input{font:inherit;color:inherit}
+button{min-height:44px;padding:0 18px;border:2px solid var(--line);border-radius:22px;background:none;cursor:pointer}
+button.main{border-color:var(--ink);background:var(--ink);color:var(--bg);font-weight:700}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+a{color:inherit}
+#home{flex:1;min-height:0;display:flex}
+#now{flex:1;display:flex;flex-direction:column;gap:12px;padding:clamp(12px,4vmin,48px);overflow:auto}
+#meta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 20px;color:var(--soft);font-variant-numeric:tabular-nums}
+#title{flex:1 0 auto;display:flex;align-items:center;margin:0;font-weight:800;line-height:1.2;font-size:clamp(22px,var(--size,11vmin),150px);overflow-wrap:anywhere;word-break:auto-phrase}
+#acts{display:flex;flex-wrap:wrap;gap:8px}
+#msg{margin:0;color:var(--soft);font-size:14px}
+#away{margin:auto;padding:24px;text-align:center}
+#bar{display:flex;flex-wrap:wrap;gap:8px;padding:12px clamp(12px,4vmin,48px) max(16px,env(safe-area-inset-bottom));border-top:2px solid var(--line)}
+#text{flex:1 1 200px;min-height:44px;padding:0 16px;border:2px solid var(--line);border-radius:22px;background:none;font-size:16px}
+#text::placeholder{color:var(--soft);opacity:1}
+</style>
+</head>
+<body>
+<div id="home">
+  <section id="now">
+    <div id="meta"><span id="due"></span><span id="spent"></span></div>
+    <h1 id="title" aria-live="polite">読み込み中</h1>
+    <div id="acts"><button class="main" id="done">完了</button><button id="later">あとで</button><button id="undo" hidden>元に戻す</button></div>
+    <p id="msg" role="status" hidden></p>
+  </section>
+  <p id="away" hidden>小窓に表示中</p>
+</div>
+<form id="bar" autocomplete="off">
+  <input id="text" maxlength="200" placeholder="今やることを入れる" aria-label="今やること">
+  <button id="put">これをやる</button>
+  <button type="button" id="pip" hidden>小窓で出す</button>
+</form>
+<script src="../config.js"></script>
+<script>
+{
+// 締切とTrelloの鍵は Deadline Tracker と同じ場所のものを読む
+const DATA_FILE='deadline-tracker.json';
+const API=`https://api.github.com/repos/${DATA_REPO}/contents/${DATA_FILE}`;
+const [owner]=location.hostname.split('.'),[repo]=location.pathname.split('/').filter(Boolean);
+const KEY='github-token:'+owner+'/'+repo,TKEY='trello:'+owner+'/'+repo,SKEY='now:'+owner+'/'+repo;
+// 小窓へ移すと document から外れるので、要素は最初に押さえておく
+const $=Object.fromEntries([...document.querySelectorAll('[id]')].map(e=>[e.id,e]));
+const get=k=>{try{return localStorage.getItem(k)}catch{return null}};
+
+const pad=n=>String(n).padStart(2,'0');
+const ymd=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const utc=s=>{const [y,m,d]=s.split('-');return Date.UTC(y,m-1,d)};
+const left=s=>Math.round((utc(s)-utc(ymd(new Date())))/864e5);
+const rel=n=>n<0?-n+'日超過':n===0?'今日まで':n===1?'明日まで':'あと'+n+'日';
+
+// own: 直接入れたもの  later: あとでにした時刻  cur/since: 今の1件と始めた時刻
+let S={own:[],later:{},day:'',cur:'',since:0};
+try{S={...S,...JSON.parse(get(SKEY))}}catch{}
+const keep=()=>{try{localStorage.setItem(SKEY,JSON.stringify(S))}catch{}};
+
+let items=[],cards=null,ready=false,saving=0,undo=null,undoTimer=0,win=null,error='';
+const hidden=new Set();  // 保存を待つ間だけ隠す
+
+async function gh(t,opt={}){
+  const r=await fetch(API,{cache:'no-store',...opt,headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+t}});
+  if(!r.ok)throw Object.assign(new Error('GitHub '+r.status),{status:r.status});
+  return r.json();
+}
+async function read(t){
+  const f=await gh(t);
+  return {sha:f.sha,list:JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(f.content),c=>c.charCodeAt(0))))};
+}
+async function change(fn,message,retry=true){
+  const t=get(KEY),{sha,list}=await read(t),next=fn(list);
+  const bytes=new TextEncoder().encode(JSON.stringify(next,null,2)+'\n');
+  try{await gh(t,{method:'PUT',body:JSON.stringify({message,sha,content:btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(''))})})}
+  catch(e){if(e.status===409&&retry)return change(fn,message,false);throw e}
+  items=next;
+}
+async function readCards(auth){
+  const ask=async(path,p)=>{
+    const r=await fetch('https://api.trello.com/1/'+path+'?'+new URLSearchParams({...p,...auth}),{cache:'no-store'});
+    if(!r.ok)throw Object.assign(new Error('Trello '+r.status),{status:r.status});
+    return r.json();
+  };
+  const boards=await ask('members/me/boards',{filter:'open',fields:'name'});
+  return (await Promise.all(boards.map(async b=>(await ask(`boards/${b.id}/cards/visible`,{fields:'name,due,dueComplete,shortUrl,isTemplate'}))
+    .filter(c=>c.due&&!c.isTemplate&&!c.dueComplete).map(c=>{
+      const d=new Date(c.due);
+      return {id:'trello-'+c.id,title:c.name,due:ymd(d),time:pad(d.getHours())+':'+pad(d.getMinutes()),group:b.name,url:c.shortUrl,live:true};
+    })))).flat();
+}
+
+function queue(){
+  const day=ymd(new Date());
+  if(S.day!==day){S.day=day;S.later={}}  // 日付が変わったら、あとでを全部戻す
+  const at=i=>i.due+(i.time||'99');
+  const all=[...S.own,...[...items.filter(i=>!i.done&&!(cards&&i.source==='trello')),...(cards||[])].sort((a,b)=>at(a)<at(b)?-1:at(a)>at(b)?1:0)]
+    .filter(i=>!hidden.has(i.id));
+  return all.sort((a,b)=>(S.later[a.id]||0)-(S.later[b.id]||0));
+}
+function draw(){
+  const q=queue(),i=q[0],id=i?.id||'';
+  if(ready||i){if(S.cur!==id){S.cur=id;S.since=Date.now()}keep()}
+  const n=i?.due?left(i.due):null,late=n!==null&&n<0;
+  for(const d of[document,win?.document])d?.documentElement.classList.toggle('late',late);
+  const key=get(KEY),title=i?i.title:!ready?'読み込み中':!key?'Deadline Trackerと未連携です':error?'読み込めませんでした':'やることはありません';
+  if($.title.textContent!==title)$.title.textContent=title;
+  // 面積から逆算して、長い文でも1画面に収める
+  $.title.style.setProperty('--size',`min(${Math.min(15,64/Math.sqrt(title.length)).toFixed(1)}vw,${Math.min(24,70/Math.sqrt(title.length)).toFixed(1)}vh)`);
+  document.title=i?i.title:'今やること';
+  $.due.textContent=i?.due?[rel(n)+(i.time?' '+i.time:''),i.group].filter(Boolean).join('　'):'';
+  const m=Math.floor((Date.now()-S.since)/6e4);
+  $.spent.textContent=i?(m<60?m+'分':Math.floor(m/60)+'時間'+m%60+'分')+'経過':'';
+  $.done.hidden=!i;
+  $.done.textContent=i?.live?'Trelloで完了にする':'完了';
+  $.later.hidden=q.length<2;
+  $.undo.hidden=!undo;
+  $.msg.replaceChildren(error);
+  if(ready&&(!key||!get(TKEY))){
+    const a=Object.assign(document.createElement('a'),{href:new URL('../deadline-tracker/',location).href,target:'_blank',textContent:'Deadline Tracker'});
+    $.msg.replaceChildren(error?error+'。':'',a,key?'でTrello連携をすると、Trelloの今のカードが出ます':'に鍵を入れると、締切とTrelloのカードがここに出ます');
+  }
+  $.msg.hidden=!$.msg.textContent;
+}
+
+function offer(fn){
+  clearTimeout(undoTimer);undo=fn;
+  undoTimer=setTimeout(()=>{undo=null;draw()},8000);
+}
+async function mark(i,done){
+  saving++;if(done)hidden.add(i.id);error='';draw();
+  try{await change(l=>l.map(x=>x.id===i.id?{...x,done}:x),(done?'完了: ':'未完了: ')+i.title)}
+  catch(e){undo=null;error=e.status===403?'保存できませんでした。鍵に書き込みの権限がありません':'保存できませんでした。もう一度押してください'}
+  hidden.delete(i.id);saving--;draw();
+}
+$.done.onclick=()=>{
+  const i=queue()[0];
+  if(!i)return;
+  if(i.live){if(/^https:\/\/trello\.com\//.test(i.url||''))window.open(i.url,'_blank','noopener');return}
+  if(S.own.some(x=>x.id===i.id)){S.own=S.own.filter(x=>x.id!==i.id);offer(()=>S.own.unshift(i));return draw()}
+  const saved=mark(i,true);
+  offer(async()=>{await saved;mark(i,false)});draw();
+};
+$.later.onclick=()=>{const i=queue()[0];if(i){S.later[i.id]=Date.now();draw()}};
+$.undo.onclick=()=>{const f=undo;undo=null;f?.();draw()};
+$.bar.onsubmit=e=>{
+  e.preventDefault();
+  const title=$.text.value.trim();
+  if(!title)return $.text.focus();
+  // 割り込みとして先頭に置く。終わると元の1件に戻る
+  S.own.unshift({id:'n'+Date.now().toString(36),title});
+  $.text.value='';$.text.blur();draw();
+};
+
+let busy=false;
+async function load(){
+  if(busy||saving)return;
+  busy=true;
+  const t=get(KEY);let bad='',auth=null;
+  try{auth=JSON.parse(get(TKEY))}catch{}
+  await Promise.all([
+    t?read(t).then(r=>{if(!saving)items=r.list}).catch(e=>{bad=e.status===401?'Deadline Trackerの鍵が無効か、期限切れです':'締切を読み込めませんでした'}):items=[],
+    t&&auth?readCards(auth).then(c=>{cards=c}).catch(e=>{bad=bad||(e.status===400||e.status===401?'Trelloのキーかトークンが無効か、期限切れです':'Trelloを読み込めませんでした')}):cards=null
+  ]);
+  busy=false;ready=true;error=bad;draw();
+}
+
+// 画面を消さない
+const awake=async()=>{try{if(!document.hidden)await navigator.wakeLock?.request('screen')}catch{}};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){load();awake()}});
+// 他のアプリより手前に出る小窓。PCのChromeとEdgeだけが対応
+if('documentPictureInPicture' in window){
+  $.pip.hidden=false;
+  $.pip.onclick=async()=>{
+    if(win)return win.close();
+    try{win=await documentPictureInPicture.requestWindow({width:420,height:240})}catch{return}
+    win.document.documentElement.lang='ja';
+    win.document.head.append(document.querySelector('style').cloneNode(true));
+    win.document.body.append($.now);
+    $.away.hidden=false;$.pip.textContent='小窓を閉じる';
+    win.addEventListener('pagehide',()=>{$.home.prepend($.now);win=null;$.away.hidden=true;$.pip.textContent='小窓で出す';draw()});
+    draw();
+  };
+}
+setInterval(draw,10000);
+setInterval(load,120000);
+draw();load();awake();
+}
+</script>
+</body>
+</html>
