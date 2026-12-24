@@ -20,7 +20,14 @@ a{color:inherit}
 #now{flex:1;display:flex;flex-direction:column;gap:12px;padding:clamp(12px,4vmin,48px);overflow:auto}
 #meta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 20px;color:var(--soft);font-variant-numeric:tabular-nums}
 #title{flex:1 0 auto;display:flex;align-items:center;margin:0;font-weight:800;line-height:1.2;font-size:clamp(22px,var(--size,11vmin),150px);overflow-wrap:anywhere;word-break:auto-phrase}
+#list{flex:1 0 auto;display:flex;flex-direction:column;gap:8px;margin:0;padding:0;list-style:none}
+#list button{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:0 16px;width:100%;padding:10px 18px;text-align:left}
+#list b{flex:1 1 200px;font-size:18px;overflow-wrap:anywhere}
+#list small{color:var(--soft);font-size:14px}
+#list [aria-current]{border-color:var(--ink);background:var(--ink);color:var(--bg)}
+#list [aria-current] small{color:inherit}
 #acts{display:flex;flex-wrap:wrap;gap:8px}
+#list:not([hidden])+#acts{position:sticky;bottom:calc(-1*clamp(12px,4vmin,48px));padding-block:8px;background:var(--bg)}
 #msg{margin:0;color:var(--soft);font-size:14px}
 #away{margin:auto;padding:24px;text-align:center}
 #bar{display:flex;flex-wrap:wrap;gap:8px;padding:12px clamp(12px,4vmin,48px) max(16px,env(safe-area-inset-bottom));border-top:2px solid var(--line)}
@@ -33,7 +40,8 @@ a{color:inherit}
   <section id="now">
     <div id="meta"><span id="due"></span><span id="spent"></span></div>
     <h1 id="title" aria-live="polite">読み込み中</h1>
-    <div id="acts"><button class="main" id="done">完了</button><button id="later">あとで</button><button id="undo" hidden>元に戻す</button></div>
+    <ul id="list" aria-label="やることを選ぶ" hidden></ul>
+    <div id="acts"><button class="main" id="done">完了</button><button id="later">あとで</button><button id="choose">選ぶ</button><button id="reset" hidden>期限順に戻す</button><button id="undo" hidden>元に戻す</button></div>
     <p id="msg" role="status" hidden></p>
   </section>
   <p id="away" hidden>小窓に表示中</p>
@@ -61,8 +69,8 @@ const utc=s=>{const [y,m,d]=s.split('-');return Date.UTC(y,m-1,d)};
 const left=s=>Math.round((utc(s)-utc(ymd(new Date())))/864e5);
 const rel=n=>n<0?-n+'日超過':n===0?'今日まで':n===1?'明日まで':'あと'+n+'日';
 
-// own: 直接入れたもの  later: あとでにした時刻  cur/since: 今の1件と始めた時刻
-let S={own:[],later:{},day:'',cur:'',since:0};
+// own: 直接入れたもの  pick: 選んで先頭に出しているid  later: あとでにした時刻  cur/since: 今の1件と始めた時刻
+let S={own:[],pick:[],later:{},day:'',cur:'',since:0};
 try{S={...S,...JSON.parse(get(SKEY))}}catch{}
 const keep=()=>{try{localStorage.setItem(SKEY,JSON.stringify(S))}catch{}};
 
@@ -99,13 +107,36 @@ async function readCards(auth){
     })))).flat();
 }
 
-function queue(){
+function queue(plain){
   const day=ymd(new Date());
   if(S.day!==day){S.day=day;S.later={}}  // 日付が変わったら、あとでを全部戻す
   const at=i=>i.due+(i.time||'99');
   const all=[...S.own,...[...items.filter(i=>!i.done&&!(cards&&i.source==='trello')),...(cards||[])].sort((a,b)=>at(a)<at(b)?-1:at(a)>at(b)?1:0)]
     .filter(i=>!hidden.has(i.id));
-  return all.sort((a,b)=>(S.later[a.id]||0)-(S.later[b.id]||0));
+  if(plain)return all;
+  const rank=i=>{const n=S.pick.indexOf(i.id);return n<0?S.pick.length:n};
+  return all.sort((a,b)=>rank(a)-rank(b)||(S.later[a.id]||0)-(S.later[b.id]||0));
+}
+// 選択画面。小窓でも使えるように #now の中に出す
+let choosing=false,listed='';
+const when=i=>i.due?[rel(left(i.due))+(i.time?' '+i.time:''),i.group].filter(Boolean).join('　'):'';
+function drawList(cur){
+  const all=queue(true),key=JSON.stringify([cur,all.map(i=>[i.id,i.title,when(i)])]);
+  if(key===listed)return;  // 定期更新でフォーカスを失わないよう、変わったときだけ作り直す
+  listed=key;
+  const focus=$.list.ownerDocument.activeElement?.dataset?.id;
+  $.list.replaceChildren(...all.map(i=>{
+    const b=document.createElement('button'),t=document.createElement('b'),w=document.createElement('small'),li=document.createElement('li');
+    t.textContent=i.title;w.textContent=when(i)||'直接入れたもの';b.dataset.id=i.id;b.append(t,w);li.append(b);
+    if(i.id===cur)b.setAttribute('aria-current','true');
+    b.onclick=()=>{S.pick=[i.id];delete S.later[i.id];choose(false)};
+    return li;
+  }));
+  if(focus)[...$.list.querySelectorAll('button')].find(b=>b.dataset.id===focus)?.focus();
+}
+function choose(on){
+  choosing=on;listed='';draw();
+  on?$.list.querySelector('[aria-current]')?.focus():$.choose.focus();
 }
 function draw(){
   const q=queue(),i=q[0],id=i?.id||'';
@@ -117,13 +148,19 @@ function draw(){
   // 面積から逆算して、長い文でも1画面に収める
   $.title.style.setProperty('--size',`min(${Math.min(15,64/Math.sqrt(title.length)).toFixed(1)}vw,${Math.min(24,70/Math.sqrt(title.length)).toFixed(1)}vh)`);
   document.title=i?i.title:'今やること';
-  $.due.textContent=i?.due?[rel(n)+(i.time?' '+i.time:''),i.group].filter(Boolean).join('　'):'';
+  $.due.textContent=i?when(i):'';
   const m=Math.floor((Date.now()-S.since)/6e4);
   $.spent.textContent=i?(m<60?m+'分':Math.floor(m/60)+'時間'+m%60+'分')+'経過':'';
-  $.done.hidden=!i;
+  if(q.length<2)choosing=false;
+  $.title.hidden=$.meta.hidden=choosing;$.list.hidden=!choosing;
+  if(choosing)drawList(id);
+  $.done.hidden=!i||choosing;
   $.done.textContent=i?.live?'Trelloで完了にする':'完了';
-  $.later.hidden=q.length<2;
-  $.undo.hidden=!undo;
+  $.later.hidden=q.length<2||choosing;
+  $.choose.hidden=q.length<2;
+  $.choose.textContent=choosing?'閉じる':'選ぶ';
+  $.reset.hidden=!choosing||!S.pick.length&&!Object.keys(S.later).length;
+  $.undo.hidden=!undo||choosing;
   $.msg.replaceChildren(error);
   if(ready&&(!key||!get(TKEY))){
     const a=Object.assign(document.createElement('a'),{href:new URL('../deadline-tracker/',location).href,target:'_blank',textContent:'Deadline Tracker'});
@@ -150,14 +187,18 @@ $.done.onclick=()=>{
   const saved=mark(i,true);
   offer(async()=>{await saved;mark(i,false)});draw();
 };
-$.later.onclick=()=>{const i=queue()[0];if(i){S.later[i.id]=Date.now();draw()}};
+$.later.onclick=()=>{const i=queue()[0];if(i){S.pick=S.pick.filter(x=>x!==i.id);S.later[i.id]=Date.now();draw()}};
+$.choose.onclick=()=>choose(!choosing);
+$.reset.onclick=()=>{S.pick=[];S.later={};choose(false)};
+$.now.addEventListener('keydown',e=>{if(e.key==='Escape'&&choosing)choose(false)});
 $.undo.onclick=()=>{const f=undo;undo=null;f?.();draw()};
 $.bar.onsubmit=e=>{
   e.preventDefault();
   const title=$.text.value.trim();
   if(!title)return $.text.focus();
   // 割り込みとして先頭に置く。終わると元の1件に戻る
-  S.own.unshift({id:'n'+Date.now().toString(36),title});
+  const id='n'+Date.now().toString(36);
+  S.own.unshift({id,title});S.pick=[id,...S.pick];choosing=false;
   $.text.value='';$.text.blur();draw();
 };
 
