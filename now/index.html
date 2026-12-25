@@ -155,7 +155,7 @@ function draw(){
   $.title.hidden=$.meta.hidden=choosing;$.list.hidden=!choosing;
   if(choosing)drawList(id);
   $.done.hidden=!i||choosing;
-  $.done.textContent=i?.live?'Trelloで完了にする':'完了';
+  $.done.textContent=i?.live?'Trelloで開く':'完了';
   $.later.hidden=q.length<2||choosing;
   $.choose.hidden=q.length<2;
   $.choose.textContent=choosing?'閉じる':'選ぶ';
